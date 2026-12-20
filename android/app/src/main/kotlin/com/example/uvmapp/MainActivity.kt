@@ -1,5 +1,5 @@
-package com.example.uvmapp
+package com.example.uvmapp // deja tu package original
 
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterFragmentActivity()
