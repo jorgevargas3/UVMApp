@@ -1,9 +1,9 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'package:aad_oauth/aad_oauth.dart';
 import 'package:aad_oauth/model/config.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -11,13 +11,21 @@ import 'package:local_auth/local_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const String apiBaseUrl = 'https://uvmapp.ursrvr.uk';
+const FlutterSecureStorage secureStorage = FlutterSecureStorage();
 
-// PEGA AQUÍ LOS IDs DE AZURE PORTAL (ENTRA ID)
+// IDs DE AZURE PORTAL (ENTRA ID)
 const String entraTenantId = 'be3819ba-6dcd-4cca-a2d8-8478e8f10d92';
 const String entraClientId = '9cba53cb-b29d-4ff9-9095-49c174430f2c';
 
+Future<Map<String, String>> _authHeaders({bool esJson = false}) async {
+  final token = await secureStorage.read(key: 'access_token');
+  return {
+    if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    if (esJson) 'Content-Type': 'application/json',
+  };
+}
+
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
-const FlutterSecureStorage secureStorage = FlutterSecureStorage();
 final LocalAuthentication localAuth = LocalAuthentication();
 
 final Config entraConfig = Config(
@@ -56,9 +64,28 @@ class ConexionLinceApp extends StatelessWidget {
 
 Future<void> abrirEnlaceExterno(String url) async {
   final uri = Uri.parse(url);
-  if (await canLaunchUrl(uri)) {
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  try {
+    final abierto = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!abierto) {
+      debugPrint('No se pudo abrir el enlace: $url');
+    }
+  } catch (e) {
+    debugPrint('Error al abrir enlace: $e');
   }
+}
+
+Future<void> cerrarSesionGlobal(BuildContext context) async {
+  await secureStorage.deleteAll();
+  await entraOAuth.logout();
+  if (!context.mounted) return;
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(builder: (_) => const LoginScreen()),
+    (route) => false,
+  );
 }
 
 // ============================================================================
@@ -72,9 +99,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final TextEditingController _correoCtrl = TextEditingController();
   bool _cargando = false;
-  bool _mostrarAccesoManual = false;
   String? _correoGuardado;
   String? _error;
   int _intentosFallidos = 0;
@@ -102,7 +127,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
     try {
       final bool autenticado = await localAuth.authenticate(
-        localizedReason: 'Valida tu identidad con huella, rostro o PIN para entrar a Conexión Lince',
+        localizedReason:
+            'Valida tu identidad con huella, rostro o PIN para entrar a Conexión Lince',
       );
 
       if (autenticado) {
@@ -125,7 +151,8 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() {
         _correoGuardado = null;
         _intentosFallidos = 0;
-        _error = 'Demasiados intentos fallidos. Inicia sesión nuevamente con Microsoft 365.';
+        _error =
+            'Demasiados intentos fallidos. Inicia sesión nuevamente con Microsoft 365.';
       });
     } else {
       if (!mounted) return;
@@ -139,9 +166,11 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       final partes = jwt.split('.');
       if (partes.length != 3) return null;
-      final payload = utf8.decode(base64Url.decode(base64Url.normalize(partes[1])));
+      final payload =
+          utf8.decode(base64Url.decode(base64Url.normalize(partes[1])));
       final Map<String, dynamic> claims = jsonDecode(payload);
-      return (claims['preferred_username'] ?? claims['email'] ?? claims['upn'])?.toString();
+      return (claims['preferred_username'] ?? claims['email'] ?? claims['upn'])
+          ?.toString();
     } catch (_) {
       return null;
     }
@@ -177,7 +206,8 @@ class _LoginScreenState extends State<LoginScreen> {
           }
 
           if (correo == null || correo.isEmpty) {
-            setState(() => _error = 'No se pudo obtener el correo de la cuenta Microsoft 365.');
+            setState(() => _error =
+                'No se pudo obtener el correo de la cuenta Microsoft 365.');
             return;
           }
 
@@ -202,12 +232,16 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      final uri = Uri.parse('$apiBaseUrl/api/perfil?correo=${Uri.encodeComponent(correo.trim())}');
-      final res = await http.get(uri).timeout(const Duration(seconds: 10));
+      final uri = Uri.parse(
+          '$apiBaseUrl/api/perfil?correo=${Uri.encodeComponent(correo.trim())}');
+      final res = await http
+          .get(uri, headers: await _authHeaders())
+          .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
         final Map<String, dynamic> usuario = jsonDecode(res.body);
-        await secureStorage.write(key: 'correo_institucional', value: usuario['correo']);
+        await secureStorage.write(
+            key: 'correo_institucional', value: usuario['correo']);
         if (!mounted) return;
 
         Widget destino;
@@ -222,10 +256,15 @@ class _LoginScreenState extends State<LoginScreen> {
             destino = AlumnoHomeScreen(usuario: usuario);
         }
 
-        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => destino));
+        Navigator.pushReplacement(
+            context, MaterialPageRoute(builder: (_) => destino));
+      } else if (res.statusCode == 401) {
+        setState(() => _error =
+            'Tu sesión de Microsoft 365 expiró. Inicia sesión nuevamente.');
       } else {
         final body = jsonDecode(res.body);
-        setState(() => _error = body['error'] ?? 'El correo $correo no está registrado.');
+        setState(() =>
+            _error = body['error'] ?? 'El correo $correo no está registrado.');
       }
     } catch (e) {
       setState(() => _error = 'Error de conexión con el servidor: $e');
@@ -253,7 +292,8 @@ class _LoginScreenState extends State<LoginScreen> {
           padding: const EdgeInsets.all(24),
           child: Card(
             elevation: 4,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(
@@ -261,7 +301,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 children: [
                   const Icon(Icons.school, size: 64, color: Color(0xFFB71C1C)),
                   const SizedBox(height: 12),
-                  const Text('Conexión Lince UVM', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  const Text('Conexión Lince UVM',
+                      style:
+                          TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 4),
                   Text(
                     _correoGuardado != null
@@ -292,13 +334,15 @@ class _LoginScreenState extends State<LoginScreen> {
                       width: double.infinity,
                       height: 50,
                       child: FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0078D4)),
+                        style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0078D4)),
                         onPressed: _cargando ? null : _iniciarConMicrosoft365,
                         icon: _cargando
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
                               )
                             : const Icon(Icons.window),
                         label: const Text('Iniciar sesión con Microsoft 365'),
@@ -307,48 +351,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   ],
                   if (_error != null) ...[
                     const SizedBox(height: 14),
-                    Text(_error!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
-                  ],
-                  const SizedBox(height: 16),
-                  const Divider(),
-                  TextButton(
-                    onPressed: () => setState(() => _mostrarAccesoManual = !_mostrarAccesoManual),
-                    child: Text(_mostrarAccesoManual ? 'Ocultar acceso de prueba' : 'Acceso de prueba (Admin / Demo)'),
-                  ),
-                  if (_mostrarAccesoManual) ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _correoCtrl,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: const InputDecoration(
-                        labelText: 'Correo institucional',
-                        hintText: 'usuario@ursrvr.uk',
-                        prefixIcon: Icon(Icons.email_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                      onSubmitted: (_) => _entrarConCorreo(_correoCtrl.text),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _cargando ? null : () => _entrarConCorreo(_correoCtrl.text),
-                        icon: const Icon(Icons.login),
-                        label: const Text('Entrar con correo'),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        ActionChip(label: const Text('Admin'), onPressed: () => _correoCtrl.text = 'Admin@ursrvr.uk'),
-                        ActionChip(label: const Text('Profesor'), onPressed: () => _correoCtrl.text = 'Romero.Luis@ursrvr.uk'),
-                        ActionChip(label: const Text('Jorge'), onPressed: () => _correoCtrl.text = 'Jorge.Vargas@ursrvr.uk'),
-                        ActionChip(label: const Text('Ana'), onPressed: () => _correoCtrl.text = 'Ana.Lopez@ursrvr.uk'),
-                      ],
-                    ),
+                    Text(_error!,
+                        style: const TextStyle(color: Colors.red),
+                        textAlign: TextAlign.center),
                   ],
                 ],
               ),
@@ -389,18 +394,23 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
     setState(() => _cargando = true);
     final correo = Uri.encodeComponent(widget.usuario['correo']);
     try {
+      final headers = await _authHeaders();
       final res = await Future.wait([
-        http.get(Uri.parse('$apiBaseUrl/api/horario?correo=$correo')),
-        http.get(Uri.parse('$apiBaseUrl/api/materias?correo=$correo')),
-        http.get(Uri.parse('$apiBaseUrl/api/tareas?correo=$correo')),
-        http.get(Uri.parse('$apiBaseUrl/api/cae?correo=$correo')),
+        http.get(Uri.parse('$apiBaseUrl/api/horarios?correo=$correo'),
+            headers: headers),
+        http.get(Uri.parse('$apiBaseUrl/api/materias?correo=$correo'),
+            headers: headers),
+        http.get(Uri.parse('$apiBaseUrl/api/tareas?correo=$correo'),
+            headers: headers),
+        http.get(Uri.parse('$apiBaseUrl/api/cae?correo=$correo'),
+            headers: headers),
       ]);
       if (!mounted) return;
       setState(() {
-        _horarios = jsonDecode(res[0].body);
-        _materias = jsonDecode(res[1].body);
-        _tareas = jsonDecode(res[2].body);
-        _cae = jsonDecode(res[3].body);
+        if (res[0].statusCode == 200) _horarios = jsonDecode(res[0].body);
+        if (res[1].statusCode == 200) _materias = jsonDecode(res[1].body);
+        if (res[2].statusCode == 200) _tareas = jsonDecode(res[2].body);
+        if (res[3].statusCode == 200) _cae = jsonDecode(res[3].body);
       });
     } catch (_) {}
     if (mounted) setState(() => _cargando = false);
@@ -415,9 +425,12 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
     if (result == null || result.files.isEmpty) return;
 
     final file = result.files.first;
-    final req = http.MultipartRequest('POST', Uri.parse('$apiBaseUrl/api/tareas/$tareaId/entregar'));
+    final req = http.MultipartRequest(
+        'POST', Uri.parse('$apiBaseUrl/api/tareas/$tareaId/entregar'));
+    req.headers.addAll(await _authHeaders());
     if (file.bytes != null) {
-      req.files.add(http.MultipartFile.fromBytes('archivo', file.bytes!, filename: file.name));
+      req.files.add(http.MultipartFile.fromBytes('archivo', file.bytes!,
+          filename: file.name));
     } else if (file.path != null) {
       req.files.add(await http.MultipartFile.fromPath('archivo', file.path!));
     }
@@ -425,7 +438,8 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
     final streamed = await req.send();
     if (!mounted) return;
     if (streamed.statusCode == 200) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PDF entregado correctamente')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('PDF entregado correctamente')));
       _cargarTodo();
     }
   }
@@ -444,7 +458,9 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: asuntoCtrl, decoration: const InputDecoration(labelText: 'Asunto')),
+                TextField(
+                    controller: asuntoCtrl,
+                    decoration: const InputDecoration(labelText: 'Asunto')),
                 TextField(
                   controller: descCtrl,
                   maxLines: 3,
@@ -453,9 +469,12 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.attach_file),
-                  label: Text(evidencia != null ? evidencia!.name : 'Adjuntar evidencia (PDF/Imagen)'),
+                  label: Text(evidencia != null
+                      ? evidencia!.name
+                      : 'Adjuntar evidencia (PDF/Imagen)'),
                   onPressed: () async {
-                    final res = await FilePicker.platform.pickFiles(withData: true);
+                    final res =
+                        await FilePicker.platform.pickFiles(withData: true);
                     if (res != null && res.files.isNotEmpty) {
                       setDlg(() => evidencia = res.files.first);
                     }
@@ -465,17 +484,24 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
             FilledButton(
               onPressed: () async {
-                final req = http.MultipartRequest('POST', Uri.parse('$apiBaseUrl/api/cae'));
+                final req = http.MultipartRequest(
+                    'POST', Uri.parse('$apiBaseUrl/api/cae'));
+                req.headers.addAll(await _authHeaders());
                 req.fields['alumno_correo'] = widget.usuario['correo'];
                 req.fields['asunto'] = asuntoCtrl.text.trim();
                 req.fields['descripcion'] = descCtrl.text.trim();
                 if (evidencia?.bytes != null) {
-                  req.files.add(http.MultipartFile.fromBytes('evidencia', evidencia!.bytes!, filename: evidencia!.name));
+                  req.files.add(http.MultipartFile.fromBytes(
+                      'evidencia', evidencia!.bytes!,
+                      filename: evidencia!.name));
                 } else if (evidencia?.path != null) {
-                  req.files.add(await http.MultipartFile.fromPath('evidencia', evidencia!.path!));
+                  req.files.add(await http.MultipartFile.fromPath(
+                      'evidencia', evidencia!.path!));
                 }
                 await req.send();
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -489,13 +515,14 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
     );
   }
 
-  void _cerrarSesion() {
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
-  }
-
   @override
   Widget build(BuildContext context) {
-    final tabs = [_buildInicio(), _buildCredencial(), _buildCae(), _buildMenu()];
+    final tabs = [
+      _buildInicio(),
+      _buildCredencial(),
+      _buildCae(),
+      _buildMenu()
+    ];
     return Scaffold(
       appBar: AppBar(
         title: const Text('Conexión Lince UVM'),
@@ -503,10 +530,14 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
         foregroundColor: Colors.white,
         actions: [
           IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTodo),
-          IconButton(icon: const Icon(Icons.logout), onPressed: _cerrarSesion),
+          IconButton(
+              icon: const Icon(Icons.logout),
+              onPressed: () => cerrarSesionGlobal(context)),
         ],
       ),
-      body: _cargando ? const Center(child: CircularProgressIndicator()) : tabs[_tabIndex],
+      body: _cargando
+          ? const Center(child: CircularProgressIndicator())
+          : tabs[_tabIndex],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: (i) => setState(() => _tabIndex = i),
@@ -524,16 +555,20 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text('Hola, ${widget.usuario['nombre']}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        Text('${widget.usuario['carrera']} • ${widget.usuario['semestre']}', style: TextStyle(color: Colors.grey[700])),
+        Text('Hola, ${widget.usuario['nombre']}',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        Text('${widget.usuario['carrera']} • ${widget.usuario['semestre']}',
+            style: TextStyle(color: Colors.grey[700])),
         const SizedBox(height: 16),
-        const Text('Horario de Clases', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const Text('Horario de Clases',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         ..._horarios.map((h) => Card(
               child: ListTile(
                 leading: const Icon(Icons.schedule, color: Color(0xFFB71C1C)),
                 title: Text(h['materia']),
-                subtitle: Text('${h['dia']} ${h['hora_inicio']} - ${h['hora_fin']} • Salón ${h['salon']}'),
+                subtitle: Text(
+                    '${h['dia']} ${h['hora_inicio']} - ${h['hora_fin']} • Salón ${h['salon']}'),
                 trailing: IconButton(
                   icon: const Icon(Icons.video_call, color: Color(0xFF4B53BC)),
                   tooltip: 'Unirse a Teams',
@@ -542,21 +577,24 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
               ),
             )),
         const SizedBox(height: 16),
-        const Text('Materias y Promedios', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const Text('Materias y Promedios',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         ..._materias.map((m) => Card(
               child: ListTile(
                 title: Text(m['nombre']),
-                subtitle: Text('Tipo: ${m['tipo']} • Plataforma: ${m['plataforma']}'),
+                subtitle:
+                    Text('Tipo: ${m['tipo']} • Plataforma: ${m['plataforma']}'),
                 trailing: CircleAvatar(
                   backgroundColor: const Color(0xFFB71C1C),
                   foregroundColor: Colors.white,
-                  child: Text('${m['promedio']}'),
+                  child: Text('${m['promedio'] ?? '-'}'),
                 ),
               ),
             )),
         const SizedBox(height: 16),
-        const Text('Tareas (Blackboard / Teams)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const Text('Tareas (Blackboard / Teams)',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         ..._tareas.map((t) => Card(
               child: ListTile(
@@ -568,7 +606,8 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
                 isThreeLine: true,
                 trailing: t['estado'] == 'Pendiente'
                     ? IconButton(
-                        icon: const Icon(Icons.upload_file, color: Color(0xFFB71C1C)),
+                        icon: const Icon(Icons.upload_file,
+                            color: Color(0xFFB71C1C)),
                         tooltip: 'Subir PDF',
                         onPressed: () => _subirEntregaPdf(t['id']),
                       )
@@ -585,7 +624,8 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
         padding: const EdgeInsets.all(20),
         child: Card(
           elevation: 6,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           child: Container(
             width: double.infinity,
             padding: const EdgeInsets.all(24),
@@ -600,19 +640,36 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('CREDENCIAL DIGITAL UVM', style: TextStyle(color: Colors.white70, letterSpacing: 1.5)),
+                const Text('CREDENCIAL DIGITAL UVM',
+                    style:
+                        TextStyle(color: Colors.white70, letterSpacing: 1.5)),
                 const SizedBox(height: 16),
-                const CircleAvatar(radius: 40, backgroundColor: Colors.white, child: Icon(Icons.person, size: 48, color: Color(0xFFB71C1C))),
+                const CircleAvatar(
+                    radius: 40,
+                    backgroundColor: Colors.white,
+                    child:
+                        Icon(Icons.person, size: 48, color: Color(0xFFB71C1C))),
                 const SizedBox(height: 12),
-                Text(widget.usuario['nombre'], style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-                Text('Matrícula: ${widget.usuario['matricula']}', style: const TextStyle(color: Colors.white)),
-                Text('${widget.usuario['carrera']}', style: const TextStyle(color: Colors.white70), textAlign: TextAlign.center),
-                Text('${widget.usuario['campus']}', style: const TextStyle(color: Colors.white70)),
+                Text(widget.usuario['nombre'],
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold)),
+                Text('Matrícula: ${widget.usuario['matricula']}',
+                    style: const TextStyle(color: Colors.white)),
+                Text('${widget.usuario['carrera']}',
+                    style: const TextStyle(color: Colors.white70),
+                    textAlign: TextAlign.center),
+                Text('${widget.usuario['campus']}',
+                    style: const TextStyle(color: Colors.white70)),
                 const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.qr_code_2, size: 110, color: Colors.black87),
+                  decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12)),
+                  child: const Icon(Icons.qr_code_2,
+                      size: 110, color: Colors.black87),
                 ),
               ],
             ),
@@ -655,7 +712,11 @@ class _AlumnoHomeScreenState extends State<AlumnoHomeScreen> {
         ListTile(
           leading: const Icon(Icons.picture_as_pdf, color: Color(0xFFB71C1C)),
           title: const Text('Descargar Boleta Semestral (PDF)'),
-          onTap: () => abrirEnlaceExterno('$apiBaseUrl/api/boleta/$correo'),
+          onTap: () async {
+            final token = await secureStorage.read(key: 'access_token') ?? '';
+            abrirEnlaceExterno(
+                '$apiBaseUrl/api/boleta?correo=$correo&token=$token');
+          },
         ),
         ListTile(
           leading: const Icon(Icons.school, color: Colors.black87),
@@ -696,18 +757,23 @@ class _ProfesorHomeScreenState extends State<ProfesorHomeScreen> {
   Future<void> _cargarTareas() async {
     setState(() => _cargando = true);
     final correo = Uri.encodeComponent(widget.usuario['correo']);
-    final res = await http.get(Uri.parse('$apiBaseUrl/api/tareas?correo=$correo'));
+    final res = await http.get(
+      Uri.parse('$apiBaseUrl/api/tareas?correo=$correo'),
+      headers: await _authHeaders(),
+    );
     if (mounted) {
       setState(() {
-        _tareas = jsonDecode(res.body);
+        if (res.statusCode == 200) _tareas = jsonDecode(res.body);
         _cargando = false;
       });
     }
   }
 
   Future<void> _calificar(Map<String, dynamic> tarea) async {
-    final calCtrl = TextEditingController(text: tarea['calificacion']?.toString() ?? '');
-    final retroCtrl = TextEditingController(text: tarea['retroalimentacion'] ?? '');
+    final calCtrl =
+        TextEditingController(text: tarea['calificacion']?.toString() ?? '');
+    final retroCtrl =
+        TextEditingController(text: tarea['retroalimentacion'] ?? '');
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -716,17 +782,26 @@ class _ProfesorHomeScreenState extends State<ProfesorHomeScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('Alumno: ${tarea['alumno_correo']}'),
-            TextField(controller: calCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Calificación (0-10)')),
-            TextField(controller: retroCtrl, decoration: const InputDecoration(labelText: 'Retroalimentación')),
+            TextField(
+                controller: calCtrl,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Calificación (0-10)')),
+            TextField(
+                controller: retroCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Retroalimentación')),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
           FilledButton(
             onPressed: () async {
               await http.post(
                 Uri.parse('$apiBaseUrl/api/tareas/${tarea['id']}/calificar'),
-                headers: {'Content-Type': 'application/json'},
+                headers: await _authHeaders(esJson: true),
                 body: jsonEncode({
                   'calificacion': double.tryParse(calCtrl.text) ?? 0,
                   'retroalimentacion': retroCtrl.text.trim(),
@@ -753,7 +828,7 @@ class _ProfesorHomeScreenState extends State<ProfesorHomeScreen> {
           IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTareas),
           IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen())),
+            onPressed: () => cerrarSesionGlobal(context),
           ),
         ],
       ),
@@ -767,16 +842,21 @@ class _ProfesorHomeScreenState extends State<ProfesorHomeScreen> {
                 return Card(
                   child: ListTile(
                     title: Text(t['titulo']),
-                    subtitle: Text('${t['alumno_correo']} • Estado: ${t['estado']}'),
+                    subtitle:
+                        Text('${t['alumno_correo']} • Estado: ${t['estado']}'),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (t['archivo_entrega'] != null)
                           IconButton(
-                            icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
-                            onPressed: () => abrirEnlaceExterno('$apiBaseUrl/uploads/${t['archivo_entrega']}'),
+                            icon: const Icon(Icons.picture_as_pdf,
+                                color: Colors.red),
+                            onPressed: () => abrirEnlaceExterno(
+                                '$apiBaseUrl/uploads/${t['archivo_entrega']}'),
                           ),
-                        IconButton(icon: const Icon(Icons.grade, color: Colors.amber), onPressed: () => _calificar(t)),
+                        IconButton(
+                            icon: const Icon(Icons.grade, color: Colors.amber),
+                            onPressed: () => _calificar(t)),
                       ],
                     ),
                   ),
@@ -812,20 +892,23 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   Future<void> _cargarTodo() async {
     setState(() => _cargando = true);
     final correo = Uri.encodeComponent(widget.usuario['correo']);
+    final headers = await _authHeaders();
     final res = await Future.wait([
-      http.get(Uri.parse('$apiBaseUrl/api/usuarios')),
-      http.get(Uri.parse('$apiBaseUrl/api/cae?correo=$correo')),
+      http.get(Uri.parse('$apiBaseUrl/api/usuarios'), headers: headers),
+      http.get(Uri.parse('$apiBaseUrl/api/cae?correo=$correo'),
+          headers: headers),
     ]);
     if (mounted) {
       setState(() {
-        _usuarios = jsonDecode(res[0].body);
-        _cae = jsonDecode(res[1].body);
+        if (res[0].statusCode == 200) _usuarios = jsonDecode(res[0].body);
+        if (res[1].statusCode == 200) _cae = jsonDecode(res[1].body);
         _cargando = false;
       });
     }
   }
 
-  void _mostrarCredencialesCreadas(String correo, String? passwordTemp, String? entraError) {
+  void _mostrarCredencialesCreadas(
+      String correo, String? passwordTemp, String? entraError) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -842,12 +925,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           children: [
             const Text('Comparte estas credenciales con el usuario:'),
             const SizedBox(height: 12),
-            SelectableText('Correo: $correo', style: const TextStyle(fontWeight: FontWeight.bold)),
+            SelectableText('Correo: $correo',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
             if (passwordTemp != null) ...[
               SelectableText(
                 'Contraseña temporal: $passwordTemp',
-                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFB71C1C)),
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFB71C1C)),
               ),
               const SizedBox(height: 8),
               Text(
@@ -868,13 +953,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               icon: const Icon(Icons.copy),
               label: const Text('Copiar'),
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: 'Correo: $correo\nContraseña temporal: $passwordTemp'));
+                Clipboard.setData(ClipboardData(
+                    text: 'Correo: $correo\nContraseña temporal: $passwordTemp'));
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Credenciales copiadas al portapapeles')),
+                  const SnackBar(
+                      content: Text('Credenciales copiadas al portapapeles')),
                 );
               },
             ),
-          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Listo')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Listo')),
         ],
       ),
     );
@@ -883,7 +971,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   Future<void> _nuevoUsuario() async {
     final nombreCtrl = TextEditingController();
     final correoCtrl = TextEditingController();
-    final carreraCtrl = TextEditingController(text: 'Ing. en Sistemas Computacionales');
+    final carreraCtrl =
+        TextEditingController(text: 'Ing. en Sistemas Computacionales');
     String rol = 'alumno';
 
     await showDialog(
@@ -895,17 +984,28 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: nombreCtrl, decoration: const InputDecoration(labelText: 'Nombre completo')),
-                TextField(controller: correoCtrl, decoration: const InputDecoration(labelText: 'Correo (@ursrvr.uk)')),
-                TextField(controller: carreraCtrl, decoration: const InputDecoration(labelText: 'Carrera / Área')),
+                TextField(
+                    controller: nombreCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Nombre completo')),
+                TextField(
+                    controller: correoCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Correo (@ursrvr.uk)')),
+                TextField(
+                    controller: carreraCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Carrera / Área')),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  value: rol,
+                  initialValue: rol,
                   decoration: const InputDecoration(labelText: 'Rol'),
                   items: const [
                     DropdownMenuItem(value: 'alumno', child: Text('Alumno')),
-                    DropdownMenuItem(value: 'profesor', child: Text('Profesor')),
-                    DropdownMenuItem(value: 'admin', child: Text('Administrador')),
+                    DropdownMenuItem(
+                        value: 'profesor', child: Text('Profesor')),
+                    DropdownMenuItem(
+                        value: 'admin', child: Text('Administrador')),
                   ],
                   onChanged: (v) => setDlg(() => rol = v ?? 'alumno'),
                 ),
@@ -913,12 +1013,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
             FilledButton(
               onPressed: () async {
                 final res = await http.post(
                   Uri.parse('$apiBaseUrl/api/usuarios'),
-                  headers: {'Content-Type': 'application/json'},
+                  headers: await _authHeaders(esJson: true),
                   body: jsonEncode({
                     'nombre': nombreCtrl.text.trim(),
                     'correo': correoCtrl.text.trim(),
@@ -961,19 +1063,31 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(u['correo'], style: TextStyle(color: Colors.grey[700], fontWeight: FontWeight.bold)),
+                Text(u['correo'],
+                    style: TextStyle(
+                        color: Colors.grey[700], fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                TextField(controller: nombreCtrl, decoration: const InputDecoration(labelText: 'Nombre completo')),
-                TextField(controller: carreraCtrl, decoration: const InputDecoration(labelText: 'Carrera / Área')),
-                TextField(controller: semestreCtrl, decoration: const InputDecoration(labelText: 'Semestre')),
+                TextField(
+                    controller: nombreCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Nombre completo')),
+                TextField(
+                    controller: carreraCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Carrera / Área')),
+                TextField(
+                    controller: semestreCtrl,
+                    decoration: const InputDecoration(labelText: 'Semestre')),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  value: rol,
+                  initialValue: rol,
                   decoration: const InputDecoration(labelText: 'Rol'),
                   items: const [
                     DropdownMenuItem(value: 'alumno', child: Text('Alumno')),
-                    DropdownMenuItem(value: 'profesor', child: Text('Profesor')),
-                    DropdownMenuItem(value: 'admin', child: Text('Administrador')),
+                    DropdownMenuItem(
+                        value: 'profesor', child: Text('Profesor')),
+                    DropdownMenuItem(
+                        value: 'admin', child: Text('Administrador')),
                   ],
                   onChanged: (v) => setDlg(() => rol = v ?? rol),
                 ),
@@ -982,7 +1096,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   contentPadding: EdgeInsets.zero,
                   title: Text(activo ? 'Cuenta activa' : 'Cuenta deshabilitada'),
                   subtitle: Text(
-                    activo ? 'Puede iniciar sesión en la app y Entra ID' : 'Bloqueada en la app y Microsoft 365',
+                    activo
+                        ? 'Puede iniciar sesión en la app y Entra ID'
+                        : 'Bloqueada en la app y Microsoft 365',
                     style: const TextStyle(fontSize: 12),
                   ),
                   value: activo,
@@ -992,12 +1108,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
             FilledButton(
               onPressed: () async {
                 final res = await http.put(
                   Uri.parse('$apiBaseUrl/api/usuarios/${u['id']}'),
-                  headers: {'Content-Type': 'application/json'},
+                  headers: await _authHeaders(esJson: true),
                   body: jsonEncode({
                     'nombre': nombreCtrl.text.trim(),
                     'rol': rol,
@@ -1009,7 +1127,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (mounted && res.statusCode == 200) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(activo ? 'Usuario actualizado' : 'Cuenta deshabilitada')),
+                    SnackBar(
+                        content: Text(activo
+                            ? 'Usuario actualizado'
+                            : 'Cuenta deshabilitada')),
                   );
                 }
                 _cargarTodo();
@@ -1033,7 +1154,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTodo),
           IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen())),
+            onPressed: () => cerrarSesionGlobal(context),
           ),
         ],
       ),
@@ -1042,7 +1163,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                const Text('Usuarios Registrados', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                const Text('Usuarios Registrados',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 ..._usuarios.map((u) {
                   final bool activo = (u['activo'] ?? 1) == 1;
@@ -1060,7 +1183,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           color: activo ? null : Colors.grey[700],
                         ),
                       ),
-                      subtitle: Text('${u['correo']} • ${u['rol']}${activo ? '' : ' • DESHABILITADA'}'),
+                      subtitle: Text(
+                          '${u['correo']} • ${u['rol']}${activo ? '' : ' • DESHABILITADA'}'),
                       trailing: IconButton(
                         icon: const Icon(Icons.edit),
                         tooltip: 'Editar / Deshabilitar',
@@ -1070,7 +1194,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   );
                 }),
                 const SizedBox(height: 20),
-                const Text('Solicitudes CAE', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                const Text('Solicitudes CAE',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 ..._cae.map((c) => Card(
                       child: ListTile(
@@ -1079,13 +1205,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         trailing: DropdownButton<String>(
                           value: c['estado'],
                           items: const [
-                            DropdownMenuItem(value: 'En revisión', child: Text('En revisión')),
-                            DropdownMenuItem(value: 'Atendida', child: Text('Atendida')),
+                            DropdownMenuItem(
+                                value: 'En revisión',
+                                child: Text('En revisión')),
+                            DropdownMenuItem(
+                                value: 'Atendida', child: Text('Atendida')),
                           ],
                           onChanged: (v) async {
-                            await http.put(
-                              Uri.parse('$apiBaseUrl/api/cae/${c['id']}'),
-                              headers: {'Content-Type': 'application/json'},
+                            await http.post(
+                              Uri.parse('$apiBaseUrl/api/cae/${c['id']}/estado'),
+                              headers: await _authHeaders(esJson: true),
                               body: jsonEncode({'estado': v}),
                             );
                             _cargarTodo();

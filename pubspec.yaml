@@ -40,7 +40,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   http: ^1.7.0
   url_launcher: ^6.3.3
-  file_picker: ^13.6.3
+  file_picker: ^8.1.7
 
 dev_dependencies:
   flutter_test:
@@ -96,4 +96,4 @@ flutter:
   # see https://flutter.dev/to/font-from-package
 
 dependency_overrides:
-  win32: ^6.3.0
+  win32: ^5.5.4

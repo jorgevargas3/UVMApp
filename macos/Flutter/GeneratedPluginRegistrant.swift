@@ -5,7 +5,7 @@
 import FlutterMacOS
 import Foundation
 
-import file_picker_darwin
+import file_picker
 import flutter_secure_storage_macos
 import local_auth_darwin
 import shared_preferences_foundation
