@@ -24,11 +24,16 @@ tasks.register<Delete>("clean") {
 }
 
 subprojects {
-    plugins.withId("com.android.library") {
-        extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension>("androidComponents") {
-            finalizeDsl { extension ->
-                extension.compileSdk = 36
+    val forceCompileSdk: (Project) -> Unit = { proj ->
+        proj.plugins.withId("com.android.library") {
+            proj.extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+                compileSdk = 37
             }
         }
+    }
+    if (state.executed) {
+        forceCompileSdk(this)
+    } else {
+        afterEvaluate(forceCompileSdk)
     }
 }
