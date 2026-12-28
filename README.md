@@ -3,7 +3,7 @@
 Aplicación móvil y web desarrollada en **Flutter** para centralizar los servicios académicos y administrativos de la comunidad de la **Universidad del Valle de México (UVM)**.
 
 > **📦 Nota importante sobre el archivo ejecutable (APK):**  
-> Debido a las restricciones de tamaño de archivo de GitHub, el instalador `app-release.apk` se encuentra **comprimido** dentro de este repositorio (archivo `.zip` / `.rar`).  
+> Debido a las restricciones de tamaño de archivo de GitHub, el instalador `app-release.apk` se encuentra **comprimido** dentro de este repositorio (archivo `.7z`).  
 > **Para instalarlo en Android:** descarga el archivo comprimido, descomprímelo en tu computadora o celular, transfiere `app-release.apk` a tu dispositivo Android y habilita *"Instalar aplicaciones de orígenes desconocidos"* al abrirlo.
 
 ---
